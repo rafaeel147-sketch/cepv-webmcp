@@ -43,10 +43,10 @@ jobs:
                     "utc":datetime.datetime.now(datetime.timezone.utc).isoformat(),
                     "session_isolation":"fresh browser context per origin",
                     "no_llm_autonomy_claim":True, "origins":[]}
-          def check(run, name, condition):
+          def check(run, name, condition, fatal=True):
               run["checks"].append({"name":name,"passed":bool(condition)})
               print(("PASS " if condition else "FAIL ") + name, flush=True)
-              if not condition: raise AssertionError(name)
+              if not condition and fatal: raise AssertionError(name)
           def save():
               (out/"report.json").write_text(json.dumps(report,indent=2,ensure_ascii=False),encoding="utf-8")
 
@@ -96,6 +96,9 @@ jobs:
                       pre = native("cepv_run_preflight",{})
                       check(run,label+" fresh CHECK-008 blocked",pre["finalGate"]["status"]=="blocked" and pre["finalGate"]["counts"]["notRun"]==7)
                       initial_session = pre["sessionId"]
+                      second_pre = native("cepv_run_preflight",{})
+                      run["fresh_session_ids"] = {"ui":page.locator("#session-id").inner_text(),"first":initial_session,"second":second_pre["sessionId"]}
+                      check(run,label+" fresh session identity stable across UI and native reads",len(set(run["fresh_session_ids"].values()))==1,fatal=False)
                       fixture = "Synthetic browser test fixture: example.invalid is an intentionally reserved example domain."
                       page.locator("#artifact-label").fill("Synthetic WebMCP E2E")
                       page.locator("#artifact-note").fill(fixture)
@@ -103,6 +106,9 @@ jobs:
                       expected_hash = "sha256:"+hashlib.sha256(fixture.encode()).hexdigest()
                       expect(page.locator("#artifact-fingerprint")).to_have_text(expected_hash,timeout=10000)
                       check(run,label+" synthetic extraction and hash",page.locator("#artifact-note").input_value()==fixture)
+                      persisted = native("cepv_run_preflight",{})
+                      persisted_session = persisted["sessionId"]
+                      check(run,label+" initial session preserved after artifact save",persisted_session==initial_session,fatal=False)
                       recorded = native("cepv_record_check_result",{"check_id":"CHECK-001","status":"passed","note":"Synthetic fixture exact readback and SHA-256 independently matched; browser integration test only."})
                       check(run,label+" native check recorded",recorded["recorded"]["status"]=="passed")
                       expect(page.locator("#checks").get_by_text("passed",exact=True)).to_have_count(1)
@@ -124,14 +130,16 @@ jobs:
                       audit = native("cepv_export_audit_packet",{})
                       required = {"sessionId","artifact","contract","specialistChecks","finalGate","findings","trace","evidenceFidelity"}
                       check(run,label+" native audit packet fields",required.issubset(audit))
-                      check(run,label+" audit matches session and fingerprint",audit["sessionId"]==initial_session and audit["artifact"]["fingerprint"]==expected_hash and audit["findings"][0]["id"]==finding["id"])
+                      check(run,label+" audit matches persisted session",audit["sessionId"]==persisted_session)
+                      check(run,label+" audit fingerprint and finding match",audit["artifact"]["fingerprint"]==expected_hash and audit["findings"][0]["id"]==finding["id"])
+                      check(run,label+" audit persisted session matches UI",audit["sessionId"]==page.locator("#session-id").inner_text())
                       (out/(label+"-audit.json")).write_text(json.dumps(audit,indent=2,ensure_ascii=False),encoding="utf-8")
                       page.screenshot(path=str(out/(label+"-pending.png")),full_page=True)
                       # Reset only the CI-owned disposable session after preserving evidence.
                       page.once("dialog",lambda dialog: dialog.accept())
                       page.locator("#reset").click()
                       reset = native("cepv_run_preflight",{})
-                      check(run,label+" reset fresh session and gate",reset["sessionId"]!=initial_session and reset["finalGate"]["counts"]["notRun"]==7 and reset["finalGate"]["counts"]["pendingFindings"]==0)
+                      check(run,label+" reset fresh session and gate",reset["sessionId"]!=persisted_session and reset["finalGate"]["counts"]["notRun"]==7 and reset["finalGate"]["counts"]["pendingFindings"]==0)
                       page.screenshot(path=str(out/(label+"-reset.png")),full_page=True)
                       check(run,label+" no uncaught page errors",not run["page_errors"])
                   except Exception as exc:
@@ -144,10 +152,10 @@ jobs:
                       save()
                       context.close()
               browser.close()
-          report["verdict"]="PASS" if not failures else "FAIL"
+          report["verdict"]="PASS" if not failures and all(c["passed"] for origin in report["origins"] for c in origin["checks"]) else "FAIL"
           save()
           print("NATIVE E2E VERDICT:",report["verdict"],flush=True)
-          if failures: raise SystemExit(1)
+          if report["verdict"]=="FAIL": raise SystemExit(1)
           PY
       - name: Preserve synthetic evidence (even if test fails)
         if: always()
