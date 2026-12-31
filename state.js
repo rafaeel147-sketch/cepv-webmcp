@@ -56,7 +56,7 @@
   function loadState() {
     try {
       const raw = global.localStorage && global.localStorage.getItem(STORAGE_KEY);
-      if (!raw) return freshState();
+      if (!raw) return saveState(freshState());
       const parsed = JSON.parse(raw);
       return normalizeState(parsed);
     } catch (_) {
